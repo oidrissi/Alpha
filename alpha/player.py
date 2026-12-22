@@ -1,4 +1,5 @@
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import parse_qs, urlsplit
+
 from .extension import EXTENSION, VERSION
 
 
@@ -25,6 +26,80 @@ class Player:
         ):
             self.page = self.context.new_page()
         return self.page
+
+    def process_id(self):
+        if not self.browser or not self.browser.is_connected():
+            return None
+        session = self.browser.new_browser_cdp_session()
+        try:
+            processes = session.send("SystemInfo.getProcessInfo")["processInfo"]
+            return next((p["id"] for p in processes if p["type"] == "browser"), None)
+        finally:
+            session.detach()
+
+    def available(self):
+        return bool(
+            self.page
+            and not self.page.is_closed()
+            and urlsplit(self.page.url).hostname == "www.youtube.com"
+            and self.index >= 0
+        )
+
+    def control(self, action, amount=0):
+        if not self.available():
+            return "No managed YouTube video. Ask Alpha to play a song first."
+        if action in ("fullscreen", "exitfullscreen"):
+            desired = action == "fullscreen"
+            if self.page.evaluate("!!document.fullscreenElement") != desired:
+                self.page.locator("#movie_player .ytp-fullscreen-button").first.click(
+                    timeout=2500, force=True
+                )
+                self.page.wait_for_function(
+                    "state=>!!document.fullscreenElement===state",
+                    arg=desired,
+                    timeout=3000,
+                )
+            return "YouTube fullscreen " + ("on" if desired else "off")
+        if action == "title":
+            return self.page.title()
+        return self.page.locator("#movie_player video").first.evaluate(
+            """async (v,[action,n])=>{
+            switch(action) {
+              case 'volume': {
+                const p=document.getElementById('movie_player');
+                const read=()=>Math.round(p.getVolume?.() ?? v.volume*100);
+                const before=read();
+                const goal=Math.max(0,Math.min(100,Array.isArray(n)?before+n[1]:n));
+                if(p.setVolume) p.setVolume(goal); else v.volume=goal/100;
+                await new Promise(resolve=>setTimeout(resolve,200));
+                const actual=read();
+                return 'YouTube volume '+actual+'%'+(actual===goal?'':' (requested '+goal+'%)')+(v.muted?' (muted)':'');
+              }
+              case 'pause': v.pause(); break;
+              case 'resume': await Promise.race([v.play(),new Promise((_,reject)=>setTimeout(()=>reject(Error("Resume timed out")),4000))]); break;
+              case 'mute': v.muted=true; break;
+              case 'unmute': v.muted=false; break;
+              case 'restart':
+              case 'seek': {
+                if(!Number.isFinite(v.duration)) return "This video has no fixed duration.";
+                const target = action==='restart'?0:Math.max(0,Math.min(v.duration,v.currentTime+n));
+                const player=document.getElementById('movie_player');
+                if(typeof player.seekTo==='function') player.seekTo(target,true);
+                else v.currentTime=target;
+                for(let i=0;i<20;i++){
+                  await new Promise(resolve=>setTimeout(resolve,150));
+                  if(!v.seeking && Math.abs(v.currentTime-target)<2) break;
+                }
+                if(v.seeking || Math.abs(v.currentTime-target)>=2) return "Could not verify the new playback position.";
+                break;
+              }
+              default: throw Error("Unknown playback command");
+            }
+            return "YouTube " + (v.paused?"paused":"playing") + (v.muted?", muted":"") + " at " + Math.round(v.currentTime) + "s";
+        }""",
+            [action, amount],
+            timeout=3000,
+        )
 
     def select(self, index):
         if not 0 <= index < len(self.urls):
@@ -68,6 +143,7 @@ class Player:
 
     def quality(self, height):
         import re
+
         from playwright.sync_api import TimeoutError
 
         page = self.page

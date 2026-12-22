@@ -71,6 +71,24 @@ class Commands(unittest.TestCase):
         self.assertTrue(app.voices.french("Que veux-tu écouter maintenant ?"))
         self.assertFalse(app.voices.french("What would you like to hear next?"))
 
+    def test_screen_to_music(self):
+        body, title = app.unpack_vision("Je vois YouTube.\nTRACK: Silcrow - THEM CATS")
+        self.assertEqual(body, "Je vois YouTube.")
+        with (
+            patch.object(app, "screen_track", title),
+            patch.object(app, "screen_until", float("inf")),
+        ):
+            self.assertEqual(app.route("Can you go to the next song?"), ("advance", 1))
+            self.assertEqual(
+                app.route(
+                    "Can you open that song on something you can actually control?"
+                ),
+                ("play", "Silcrow - THEM CATS"),
+            )
+            self.assertEqual(app.route("Joue cette chanson."), ("play", title))
+        self.assertEqual(app.unpack_vision("Hello\nTRACK: unknown")[1], "")
+        self.assertEqual(app.route("Play that song.")[0], "ask")
+
     def test_private_address(self):
         with self.assertRaises(ValueError):
             app.browse("127.0.0.1")
